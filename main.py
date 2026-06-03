@@ -27,8 +27,10 @@ from sklearn.metrics import (
 )
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
 
 from xgboost import XGBClassifier
+
 
 # TABPFN
 from tabpfn import TabPFNClassifier
@@ -366,25 +368,27 @@ print(f"\nResultados salvos em: {base_dir}")
 # 14. MACHINE LEARNING
 # ==============================
 modelos = {
-    #
-    # "Random Forest": RandomForestClassifier(
-    #     n_estimators=200,
-    #     random_state=42,
-    #     n_jobs=-1,
-    # ),
-    # "Logistic Regression": LogisticRegression(
-    #     max_iter=5000,
-    #     random_state=42,
-    # ),
-    # "XGBoost": XGBClassifier(
-    #     n_estimators=200,
-    #     max_depth=6,
-    #     learning_rate=0.05,
-    #     subsample=0.8,
-    #     colsample_bytree=0.8,
-    #     eval_metric="logloss",
-    #     random_state=42,
-    # ),
+    "Logistic Regression": make_pipeline(
+    StandardScaler(),
+    LogisticRegression(
+        max_iter=5000,
+        random_state=42,
+    ),
+),
+    "Random Forest": RandomForestClassifier(
+        n_estimators=200,
+        random_state=42,
+        n_jobs=-1,
+    ),
+    "XGBoost": XGBClassifier(
+        n_estimators=200,
+        max_depth=6,
+        learning_rate=0.05,
+        subsample=0.8,
+        colsample_bytree=0.8,
+        eval_metric="logloss",
+        random_state=42,
+    ),
     "TabPFN": TabPFNClassifier(),
 }
 # ==============================
