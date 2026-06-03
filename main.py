@@ -2,6 +2,8 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader, TensorDataset
 from sklearn.preprocessing import StandardScaler
 from sklearn.decomposition import PCA
 from sklearn.decomposition import DictionaryLearning
@@ -525,6 +527,89 @@ print("\n=== RESULTADOS FINAIS ===")
 
 for nome, score in resultados.items():
     print(f"{nome}: {score:.4f}")
+    
+    
+    
+    
+# ==============================
+# SAE
+# ==============================
+
+class SparseAutoencoder(nn.Module):
+    def __init__(self, input_dim, latent_dim=16):
+        super().__init__()
+
+        self.encoder = nn.Sequential(
+            nn.Linear(input_dim, 32),
+            nn.ReLU(),
+            nn.Linear(32, latent_dim),
+            nn.ReLU(),
+        )
+
+        self.decoder = nn.Sequential(
+            nn.Linear(latent_dim, 32),
+            nn.ReLU(),
+            nn.Linear(32, input_dim),
+        )
+
+    def forward(self, x):
+        z = self.encoder(x)
+        x_rec = self.decoder(z)
+        return x_rec, z
+
+
+def treinar_sae(embeddings, latent_dim=16, epochs=200, batch_size=64, l1_lambda=1e-3):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    X_tensor = torch.tensor(embeddings, dtype=torch.float32)
+    dataset = TensorDataset(X_tensor)
+    loader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
+
+    sae = SparseAutoencoder(
+        input_dim=embeddings.shape[1],
+        latent_dim=latent_dim,
+    ).to(device)
+
+    optimizer = torch.optim.Adam(sae.parameters(), lr=1e-3)
+    mse_loss = nn.MSELoss()
+
+    perdas = []
+
+    for epoch in range(epochs):
+        sae.train()
+        perda_total = 0
+
+        for (batch,) in loader:
+            batch = batch.to(device)
+
+            optimizer.zero_grad()
+
+            reconstruido, z = sae(batch)
+
+            perda_reconstrucao = mse_loss(reconstruido, batch)
+            perda_esparsidade = torch.mean(torch.abs(z))
+
+            perda = perda_reconstrucao + l1_lambda * perda_esparsidade
+
+            perda.backward()
+            optimizer.step()
+
+            perda_total += perda.item()
+
+        perdas.append(perda_total / len(loader))
+
+    sae.eval()
+
+    with torch.no_grad():
+        X_tensor = X_tensor.to(device)
+        reconstruido, codigos = sae(X_tensor)
+
+    return (
+        sae,
+        codigos.cpu().numpy(),
+        reconstruido.cpu().numpy(),
+        perdas,
+    )
 
 # ==============================
 # EXTRAIR REPRESENTAÇÕES TABPFN
@@ -660,3 +745,66 @@ salvar_plot(
     "tabpfn_embeddings_pca",
     pasta_ml,
 )
+
+
+# ==============================
+# SAE NOS EMBEDDINGS TABPFN
+# ==============================
+
+print("\nTreinando Sparse Autoencoder nos embeddings TabPFN")
+
+sae, sae_codes, sae_reconstruido, sae_perdas = treinar_sae(
+    embeddings_scaled,
+    latent_dim=16,
+    epochs=200,
+    batch_size=64,
+    l1_lambda=1e-3,
+)
+
+print("Shape SAE codes:", sae_codes.shape)
+
+df_sae = pd.DataFrame(
+    sae_codes,
+    columns=[f"sae_concept_{i}" for i in range(sae_codes.shape[1])],
+)
+
+df_sae["target"] = y.values
+
+caminho_sae = os.path.join(
+    pasta_ml,
+    "tabpfn_sae_codes.csv",
+)
+
+df_sae.to_csv(caminho_sae, index=False)
+
+print(f"Códigos SAE salvos em: {caminho_sae}")
+
+# Curva de perda do SAE
+plt.figure(figsize=(8, 5))
+plt.plot(sae_perdas)
+plt.title("Treinamento do Sparse Autoencoder")
+plt.xlabel("Época")
+plt.ylabel("Loss")
+salvar_plot("sae_loss", pasta_ml)
+
+# Visualização PCA dos códigos SAE
+pca_sae = PCA(n_components=2)
+sae_pca = pca_sae.fit_transform(sae_codes)
+
+df_sae_pca = pd.DataFrame(
+    sae_pca,
+    columns=["pca_1", "pca_2"],
+)
+
+df_sae_pca["target"] = y.values
+
+plt.figure(figsize=(8, 6))
+sns.scatterplot(
+    x=df_sae_pca["pca_1"],
+    y=df_sae_pca["pca_2"],
+    hue=df_sae_pca["target"],
+)
+plt.title("Representações SAE dos Embeddings TabPFN (PCA)")
+plt.xlabel("PCA 1")
+plt.ylabel("PCA 2")
+salvar_plot("tabpfn_sae_pca", pasta_ml)
