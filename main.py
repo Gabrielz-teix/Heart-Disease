@@ -369,14 +369,17 @@ print(f"\nResultados salvos em: {base_dir}")
 # ==============================
 # 14. MACHINE LEARNING
 # ==============================
+
+from tabpfn_extensions.embedding import TabPFNEmbedding
+
 modelos = {
     "Logistic Regression": make_pipeline(
-    StandardScaler(),
-    LogisticRegression(
-        max_iter=5000,
-        random_state=42,
+        StandardScaler(),
+        LogisticRegression(
+            max_iter=5000,
+            random_state=42,
+        ),
     ),
-),
     "Random Forest": RandomForestClassifier(
         n_estimators=200,
         random_state=42,
@@ -393,16 +396,9 @@ modelos = {
     ),
     "TabPFN": TabPFNClassifier(),
 }
-# ==============================
-# FEATURES
-# ==============================
 
 X = df.drop(columns=["num", "dataset_origem"], errors="ignore")
 y = df["num"]
-
-# ==============================
-# CROSS VALIDATION
-# ==============================
 
 skf = StratifiedKFold(
     n_splits=5,
@@ -411,55 +407,36 @@ skf = StratifiedKFold(
 )
 
 resultados = {}
-
-for pasta in pastas.values():
-    os.makedirs(pasta, exist_ok=True)
-
 pasta_ml = pastas["ml"]
 
 for nome, modelo in modelos.items():
-    print(f"\n==============================")
+    print("\n==============================")
     print(f"Treinando: {nome}")
-    print(f"==============================")
-
-    # ==============================
-    # PREDIÇÃO VIA CROSS VALIDATION
-    # ==============================
+    print("==============================")
 
     y_pred = cross_val_predict(
         modelo,
         X,
         y,
         cv=skf,
-        n_jobs=-1,
+        n_jobs=1,
     )
 
-    # ==============================
-    # F1 SCORE
-    # ==============================
-
     f1 = f1_score(y, y_pred)
-
     resultados[nome] = f1
 
     print(f"F1-score: {f1:.4f}")
 
-    # ==============================
-    # MATRIZ DE CONFUSÃO
-    # ==============================
-
     cm = confusion_matrix(y, y_pred)
 
     plt.figure(figsize=(6, 5))
-
     sns.heatmap(
         cm,
         annot=True,
         fmt="d",
         cmap="Blues",
     )
-
-    plt.title(f"Matriz de Confusão - {nome}")
+    plt.title(f"Matriz de Confusao - {nome}")
     plt.xlabel("Previsto")
     plt.ylabel("Real")
 
@@ -467,10 +444,6 @@ for nome, modelo in modelos.items():
         f"matriz_confusao_{nome.replace(' ', '_')}",
         pasta_ml,
     )
-
-    # ==============================
-    # CLASSIFICATION REPORT
-    # ==============================
 
     report = classification_report(y, y_pred)
 
@@ -483,11 +456,12 @@ for nome, modelo in modelos.items():
             f"classification_report_{nome.replace(' ', '_')}.txt",
         ),
         "w",
+        encoding="utf-8",
     ) as f:
         f.write(report)
 
 # ==============================
-# COMPARAÇÃO DOS MODELOS
+# COMPARACAO DOS MODELOS
 # ==============================
 
 plt.figure(figsize=(8, 5))
@@ -501,11 +475,10 @@ sns.barplot(
 )
 
 plt.ylim(0, 1)
-
-plt.title("Comparação de Modelos (F1-score)")
+plt.title("Comparacao de Modelos (F1-score)")
 plt.ylabel("F1-score")
+plt.xticks(rotation=15)
 
-# mostrar valores
 for i, v in enumerate(scores):
     plt.text(
         i,
@@ -519,18 +492,11 @@ salvar_plot(
     pasta_ml,
 )
 
-# ==============================
-# RESULTADOS FINAIS
-# ==============================
-
 print("\n=== RESULTADOS FINAIS ===")
-
 for nome, score in resultados.items():
     print(f"{nome}: {score:.4f}")
-    
-    
-    
-    
+
+
 # ==============================
 # SAE
 # ==============================
@@ -558,7 +524,7 @@ class SparseAutoencoder(nn.Module):
         return x_rec, z
 
 
-def treinar_sae(embeddings, latent_dim=16, epochs=200, batch_size=64, l1_lambda=1e-3):
+def treinar_sae(embeddings, latent_dim=16, epochs=200, batch_size=32, l1_lambda=1e-3):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     X_tensor = torch.tensor(embeddings, dtype=torch.float32)
@@ -611,153 +577,114 @@ def treinar_sae(embeddings, latent_dim=16, epochs=200, batch_size=64, l1_lambda=
         perdas,
     )
 
-# ==============================
-# EXTRAIR REPRESENTAÇÕES TABPFN
-# ==============================
-
-
-print("\nExtraindo representações TabPFN")
-
-modelo_tabpfn = modelos["TabPFN"]
-
-modelo_tabpfn.fit(X, y)
-
-modelo = modelo_tabpfn.model_
-
-modelo.eval()
-
-device = next(modelo.parameters()).device
-
-print("Device:", device)
 
 # ==============================
-# TENSOR
+# EXTRAIR EMBEDDINGS TABPFN
 # ==============================
 
-X_tensor = torch.tensor(
-    X.values,
-    dtype=torch.float32,
-    device=device,
+print("\nExtraindo embeddings TabPFN...")
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X,
+    y,
+    test_size=0.2,
+    random_state=42,
+    stratify=y,
 )
 
-num_train = X_tensor.shape[0]
+clf_emb = TabPFNClassifier()
+clf_emb.fit(X_train, y_train)
 
-# ==============================
-# PREPROCESSAMENTO INTERNO
-# ==============================
+extrator = TabPFNEmbedding(
+    tabpfn_clf=clf_emb,
+    n_fold=5,
+)
 
-with torch.no_grad():
-    preprocessado = modelo._preprocess_raw(
-        X_tensor,
-        num_train=num_train,
-    )
+embeddings_np = extrator.get_embeddings(
+    X_train,
+    y_train,
+    X_test,
+    data_source="test",
+)
 
-# primeira saída
-X_proc = preprocessado[0]
+print("Shape embeddings bruto:", embeddings_np.shape)
 
-print("Shape preprocessado:", X_proc.shape)
+if embeddings_np.ndim == 3:
+    embeddings_np = embeddings_np.mean(axis=0)
 
-# ==============================
-# AJUSTAR DIMENSÕES
-# ==============================
-
-
-if X_proc.shape[0] < X_proc.shape[1]:
-    embeddings = X_proc.T
-else:
-    embeddings = X_proc
-
-print("Shape embeddings:", embeddings.shape)
-
-# ==============================
-# CONVERTER PARA NUMPY
-# ==============================
-
-embeddings_np = embeddings.detach().cpu().numpy()
-
-# garantir 2D
 if embeddings_np.ndim == 1:
     embeddings_np = embeddings_np.reshape(-1, 1)
 
-print("Shape numpy:", embeddings_np.shape)
+print("Shape embeddings 2D:", embeddings_np.shape)
 
-# ==============================
-# NORMALIZAÇÃO
-# ==============================
+scaler_emb = StandardScaler()
+embeddings_scaled = scaler_emb.fit_transform(embeddings_np)
 
-scaler = StandardScaler()
-
-embeddings_scaled = scaler.fit_transform(embeddings_np)
-
-# ==============================
-# PCA
-# ==============================
-
-pca = PCA(n_components=10)
-
-embeddings_pca = pca.fit_transform(embeddings_scaled)
-
-print("Shape PCA:", embeddings_pca.shape)
-
-# ==============================
-# DATAFRAME
-# ==============================
-
-df_embeddings = pd.DataFrame(
-    embeddings_pca, columns=[f"embedding_{i}" for i in range(embeddings_pca.shape[1])]
+# Salvar embeddings completos
+df_embeddings_completos = pd.DataFrame(
+    embeddings_scaled,
+    columns=[f"emb_{i}" for i in range(embeddings_scaled.shape[1])],
 )
 
-df_embeddings["target"] = y.values
+df_embeddings_completos["target"] = y_test.values
 
-# ==============================
-# SALVAR
-# ==============================
+caminho_embeddings_completos = os.path.join(
+    pasta_ml,
+    "tabpfn_embeddings.csv",
+)
 
-caminho_embeddings = os.path.join(
+df_embeddings_completos.to_csv(
+    caminho_embeddings_completos,
+    index=False,
+)
+
+print(f"Embeddings completos salvos em: {caminho_embeddings_completos}")
+
+# PCA dos embeddings
+pca_emb = PCA(n_components=2)
+embeddings_pca = pca_emb.fit_transform(embeddings_scaled)
+
+df_emb_pca = pd.DataFrame(
+    embeddings_pca,
+    columns=["pca_1", "pca_2"],
+)
+
+df_emb_pca["target"] = y_test.values
+
+caminho_embeddings_pca = os.path.join(
     pasta_ml,
     "tabpfn_embeddings_pca.csv",
 )
 
-df_embeddings.to_csv(
-    caminho_embeddings,
+df_emb_pca.to_csv(
+    caminho_embeddings_pca,
     index=False,
 )
 
-print(f"Embeddings salvos em: {caminho_embeddings}")
-
-# ==============================
-# VISUALIZAÇÃO PCA
-# ==============================
-
 plt.figure(figsize=(8, 6))
-
 sns.scatterplot(
-    x=df_embeddings["embedding_0"],
-    y=df_embeddings["embedding_1"],
-    hue=df_embeddings["target"],
+    x="pca_1",
+    y="pca_2",
+    hue="target",
+    data=df_emb_pca,
 )
-
-plt.title("Representações Latentes TabPFN (PCA)")
+plt.title("Embeddings TabPFN - PCA 2D")
 plt.xlabel("PCA 1")
 plt.ylabel("PCA 2")
-
-salvar_plot(
-    "tabpfn_embeddings_pca",
-    pasta_ml,
-)
+salvar_plot("tabpfn_embeddings_pca", pasta_ml)
 
 
 # ==============================
 # SAE NOS EMBEDDINGS TABPFN
 # ==============================
 
-print("\nTreinando Sparse Autoencoder nos embeddings TabPFN")
+print("\nTreinando Sparse Autoencoder nos embeddings TabPFN...")
 
 sae, sae_codes, sae_reconstruido, sae_perdas = treinar_sae(
     embeddings_scaled,
     latent_dim=16,
     epochs=200,
-    batch_size=64,
+    batch_size=32,
     l1_lambda=1e-3,
 )
 
@@ -768,26 +695,29 @@ df_sae = pd.DataFrame(
     columns=[f"sae_concept_{i}" for i in range(sae_codes.shape[1])],
 )
 
-df_sae["target"] = y.values
+df_sae["target"] = y_test.values
 
 caminho_sae = os.path.join(
     pasta_ml,
     "tabpfn_sae_codes.csv",
 )
 
-df_sae.to_csv(caminho_sae, index=False)
+df_sae.to_csv(
+    caminho_sae,
+    index=False,
+)
 
-print(f"Códigos SAE salvos em: {caminho_sae}")
+print(f"Codigos SAE salvos em: {caminho_sae}")
 
 # Curva de perda do SAE
 plt.figure(figsize=(8, 5))
 plt.plot(sae_perdas)
 plt.title("Treinamento do Sparse Autoencoder")
-plt.xlabel("Época")
+plt.xlabel("Epoca")
 plt.ylabel("Loss")
 salvar_plot("sae_loss", pasta_ml)
 
-# Visualização PCA dos códigos SAE
+# PCA dos codigos SAE
 pca_sae = PCA(n_components=2)
 sae_pca = pca_sae.fit_transform(sae_codes)
 
@@ -796,15 +726,16 @@ df_sae_pca = pd.DataFrame(
     columns=["pca_1", "pca_2"],
 )
 
-df_sae_pca["target"] = y.values
+df_sae_pca["target"] = y_test.values
 
 plt.figure(figsize=(8, 6))
 sns.scatterplot(
-    x=df_sae_pca["pca_1"],
-    y=df_sae_pca["pca_2"],
-    hue=df_sae_pca["target"],
+    x="pca_1",
+    y="pca_2",
+    hue="target",
+    data=df_sae_pca,
 )
-plt.title("Representações SAE dos Embeddings TabPFN (PCA)")
+plt.title("Representacoes SAE dos Embeddings TabPFN (PCA)")
 plt.xlabel("PCA 1")
 plt.ylabel("PCA 2")
 salvar_plot("tabpfn_sae_pca", pasta_ml)
