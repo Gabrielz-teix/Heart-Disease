@@ -1,854 +1,626 @@
-# Heart-Disease - Mineração de Dados
+# Heart-Disease — Mineração de Dados Aplicada
 
-Este projeto realiza uma análise comparativa de modelos de aprendizado de máquina para predição de doença cardíaca, usando o dataset unificado de Heart Disease. Além da comparação entre modelos tradicionais e TabPFN, o projeto também extrai embeddings do TabPFN e aplica um Sparse Autoencoder (SAE) para gerar representações esparsas mais interpretáveis.
+**Análise Comparativa de Modelos com Embeddings e Explicabilidade na Predição de Doença Cardíaca**
 
-O objetivo principal é entender o equilíbrio entre desempenho preditivo e interpretabilidade: modelos mais complexos podem acertar mais, mas são mais difíceis de explicar. Por isso o trabalho combina modelagem, análise exploratória, embeddings, redução de dimensionalidade e técnicas de representação.
+Arthur Vieira Machado, Lucas de Lima Bergami, Carlos Gabriel Teixeira
 
-## Objetivo Do Trabalho
+---
 
-O objetivo geral é comparar diferentes abordagens para prever a presença de doença cardíaca a partir de dados clínicos e exames, avaliando:
+## Objetivo do Trabalho
 
-- desempenho dos modelos;
-- geração de representações internas/embeddings;
-- redução de dimensionalidade;
-- criação de códigos esparsos com SAE;
-- possibilidade de recuperar interpretabilidade a partir de representações complexas.
+O objetivo central deste projeto é investigar o **trade-off entre desempenho preditivo e interpretabilidade** em modelos de aprendizado de máquina aplicados à predição de doença arterial coronariana.
 
-A pergunta central é:
+A pergunta que guia todo o projeto é:
 
-> O TabPFN consegue superar modelos tradicionais em dados tabulares de doença cardíaca e suas representações internas podem ser transformadas em conceitos mais interpretáveis?
+> É possível transformar os dados clínicos em representações mais ricas (embeddings), manter ou melhorar o desempenho preditivo, e ainda assim entender *por que* o modelo tomou cada decisão?
 
-## Estrutura Geral Do Projeto
+Para responder isso, o projeto passa por três camadas:
 
-```text
+**1. Camada preditiva:** comparar modelos tradicionais (Regressão Logística, Random Forest, XGBoost) com um modelo moderno (TabPFN) nas features originais, em dois cenários — com e sem variáveis suspeitas de vazamento de informação.
+
+**2. Camada de representação:** usar o TabPFN como extrator de embeddings e comprimir essas representações em códigos esparsos via Sparse Autoencoder (SAE) e Dictionary Learning, investigando quanto da informação preditiva é preservada.
+
+**3. Camada de explicabilidade:** aplicar TCAV (Testing with Concept Activation Vectors) para medir a influência de conceitos clínicos (hipertensão, angina, colesterol alto) nas representações internas do modelo.
+
+---
+
+## O Problema Clínico
+
+Doenças cardiovasculares são a principal causa de morte no mundo, responsáveis por cerca de 17,9 milhões de óbitos por ano. A identificação precoce de pacientes em risco permite intervenções preventivas que podem salvar vidas.
+
+O desafio é que modelos mais poderosos — como redes neurais e transformers — geralmente são mais difíceis de interpretar. Médicos precisam entender *por que* um modelo previu doença, não apenas *que* ele previu. Este projeto busca equilibrar esses dois lados.
+
+---
+
+## Dataset
+
+### Fonte
+
+Repositório UCI Heart Disease, composto por quatro bases coletadas em hospitais diferentes:
+
+| Base | Origem | Período |
+|------|--------|---------|
+| Cleveland | Cleveland Clinic, EUA | 1988 |
+| Hungarian | Instituto de Cardiologia, Budapeste | 1988 |
+| Long Beach VA | Veterans Affairs, EUA | 1988 |
+| Switzerland | Zurique, Suíça | 1988 |
+
+### Arquivo usado
+
+```
+./Dataset/Processed_Data/dataset_unificado.csv
+```
+
+899 pacientes, 76 colunas originais, reduzidas para 55 após limpeza.
+
+### Coluna-alvo
+
+A coluna `num` indica o grau de obstrução coronariana (0 a 4). No projeto ela é binarizada:
+
+```python
+df["num"] = (df["num"] > 0).astype(int)
+# 0 = sem doença cardíaca (404 pacientes)
+# 1 = com doença cardíaca (495 pacientes)
+```
+
+O dataset é levemente desbalanceado (55% positivos), o que justifica usar F1-score como métrica principal em vez de acurácia.
+
+### Features principais
+
+| Feature | Descrição | Tipo |
+|---------|-----------|------|
+| age | Idade em anos | Numérica |
+| sex | Sexo (1=masculino) | Categórica |
+| cp | Tipo de dor no peito (1-4) | Categórica |
+| trestbps | Pressão arterial em repouso | Numérica |
+| chol | Colesterol (mg/dl) | Numérica |
+| thalach | Frequência cardíaca máxima | Numérica |
+| exang | Angina por exercício | Categórica |
+| oldpeak | Depressão ST no ECG | Numérica |
+| ca | Vasos afetados (0-3) | Numérica |
+| thal | Resultado de perfusão cardíaca | Categórica |
+
+---
+
+## Vazamento de Informação
+
+### O que é
+
+Vazamento de informação ocorre quando o modelo tem acesso a variáveis que carregam direta ou indiretamente a resposta. O modelo aprende a "consultar a resposta" em vez de aprender padrões clínicos reais. O resultado é uma performance artificialmente alta que não se sustenta em dados novos.
+
+### Como identificamos
+
+Onze colunas do dataset descrevem o resultado de **cateterismo cardíaco** — um exame invasivo realizado *depois* do diagnóstico, que mede diretamente o estado das artérias coronárias:
+
+```
+lmt, ladprox, laddist, diag, cxmain, ramus,
+om1, om2, rcaprox, rcadist, lvf
+```
+
+Essas colunas são essencialmente o diagnóstico em outro formato. Um modelo com acesso a elas "trapaceia".
+
+### Como tratamos
+
+O pipeline roda em dois cenários paralelos:
+
+```
+Cenário Completo:      53 features (inclui as suspeitas)
+Cenário Sem Vazamento: 42 features (remove as 11 suspeitas)
+```
+
+### O que os resultados mostraram
+
+| Modelo | F1 Completo | F1 Sem Vazamento | Queda |
+|--------|-------------|-----------------|-------|
+| Logistic Regression | 0.991 | 0.837 | -15.4pp |
+| Random Forest | 0.981 | 0.836 | -14.5pp |
+| XGBoost | 0.993 | 0.831 | -16.2pp |
+| TabPFN | 0.998 | 0.843 | -15.5pp |
+
+A queda de ~15 pontos percentuais em todos os modelos confirma que o dataset completo tinha vazamento severo. O cenário sem vazamento representa o desempenho real dos modelos aprendendo padrões clínicos genuínos.
+
+---
+
+## Pipeline Completo
+
+```
+Dataset UCI (4 arquivos .data)
+          ↓
+    converter.py
+          ↓
+  dataset_unificado.csv (899 pacientes, 55 colunas)
+          ↓
+  Limpeza + EDA
+          ↓
+  Features originais
+      ↙         ↘
+ Cenário         Cenário
+Completo      Sem Vazamento
+(53 feat.)     (42 feat.)
+     ↓               ↓
+  Modelos         Modelos
+ RL/RF/XGB/      RL/RF/XGB/
+  TabPFN          TabPFN
+     ↓               ↓
+ Métricas        Métricas
+ baseline        reais
+                    ↓
+              TabPFN como
+              extrator de
+              embeddings
+                    ↓
+           (180 amostras × 512d)
+                    ↓
+           Normalização (StandardScaler)
+                ↙           ↘
+              SAE        Dictionary
+           (16 codes)     Learning
+           esparso=49%    esparso=47%
+                ↓               ↓
+          Re-treino         Re-treino
+          RL/RF/XGB         RL/RF/XGB
+                ↓               ↓
+            Métricas        Métricas
+           pós-embedding   pós-embedding
+                    ↓
+                  TCAV
+           (8 conceitos clínicos)
+           Embeddings TabPFN + SAE
+                    ↓
+          Comparação final
+```
+
+---
+
+## Estrutura do Projeto
+
+```
 Heart-Disease/
 ├── Dataset/
+│   ├── converter.py
 │   └── Processed_Data/
 │       ├── cleveland_convertido.csv
 │       ├── hungarian_convertido.csv
 │       ├── long-beach-va_convertido.csv
 │       ├── switzerland_convertido.csv
 │       └── dataset_unificado.csv
-├── Dataset/converter.py
 ├── main.py
 ├── .gitignore
 └── README.md
 ```
 
+---
+
 ## Arquivos Principais
 
 ### `Dataset/converter.py`
 
-Responsável por converter os arquivos originais `.data` do dataset Heart Disease para CSV e depois unificar as bases processadas.
+Converte os arquivos `.data` do UCI para CSV e os unifica.
 
-Fluxo geral:
+**Funções:**
+- `converter_arquivo(caminho_entrada, caminho_saida)` — lê um arquivo `.data`, mapeia as colunas pelos nomes oficiais da documentação UCI e salva como CSV.
+- `juntar_datasets()` — concatena os quatro CSVs em `dataset_unificado.csv`, adicionando a coluna `dataset_origem` para rastrear a procedência de cada registro.
 
-```text
-arquivos .data -> CSVs convertidos -> dataset_unificado.csv
-```
-
-Principais funções:
-
-- `converter_arquivo(caminho_entrada, caminho_saida)`: lê um arquivo bruto `.data`, transforma registros em tabela e salva em CSV.
-- `juntar_datasets()`: junta todos os arquivos `*_convertido.csv` em um único `dataset_unificado.csv`.
+---
 
 ### `main.py`
 
-Script principal do projeto. Ele executa:
+Script principal. Executa o pipeline completo em 11 seções numeradas.
 
-- carregamento do dataset;
-- limpeza dos dados;
-- análise exploratória;
-- geração de gráficos;
-- geração de PDF de descrição das variáveis;
-- comparação de modelos;
-- extração de embeddings TabPFN;
-- redução com PCA;
-- treinamento de SAE;
-- salvamento dos códigos SAE.
+---
 
-## Dataset
+## Seções do `main.py` em Detalhe
 
-O arquivo usado pelo `main.py` é:
+### Seção 1 — Carregar e Limpar Dados
 
-```text
-./Dataset/Processed_Data/dataset_unificado.csv
-```
+**O que faz:** carrega o CSV unificado e prepara o dataset para análise.
 
-Ele é resultado da junção de diferentes bases do Heart Disease:
+**Passos:**
+1. Converte todas as colunas para tipo numérico (`pd.to_numeric(..., errors="coerce")`). Isso transforma valores inválidos em `NaN` em vez de travar o código.
+2. Remove colunas 100% vazias — no dataset, `pncaden` e `restckm` foram removidas.
+3. Remove colunas da lista `COLUNAS_REMOVER`: identificadores (`id`, `name`), datas de exame (`ekgmo`, `ekgday`, `cmo`, `cday`...) e variáveis sem utilidade analítica.
+4. Separa colunas em **numéricas contínuas** (ex: colesterol, pressão) e **categóricas** (ex: tipo de dor, sexo). A regra é: colunas com menos de 10 valores únicos são tratadas como categóricas.
+5. **Imputa valores ausentes:** numéricas com mediana (robusta a outliers), categóricas com moda (valor mais frequente).
+6. Binariza o target: `num > 0` → 1.
 
-- Cleveland;
-- Hungarian;
-- Long Beach VA;
-- Switzerland.
+**Por que mediana e não média?**
+Variáveis clínicas como colesterol e pressão arterial frequentemente têm outliers (valores extremos de pacientes muito doentes). A mediana ignora esses extremos; a média seria puxada por eles.
 
-A coluna alvo é:
+---
 
-```text
-num
-```
+### Seção 2 — PDF de Descrição
 
-No dataset original, `num` pode ter múltiplos valores indicando graus de doença. No código, ela é transformada em alvo binário:
+**O que faz:** gera um PDF explicando cada variável do dataset em linguagem simples, sem jargão médico.
 
-```python
-df["num"] = (df["num"] > 0).astype(int)
-```
+**Por que existe:** facilita a apresentação do trabalho para quem não tem formação médica e serve como documentação do projeto.
 
-Interpretação:
+**Função:** `gerar_pdf_descricao(caminho_saida)` — usa `reportlab` para construir o PDF. Só gera se o arquivo ainda não existir.
 
-```text
-0 = sem doença cardíaca
-1 = com doença cardíaca
-```
+---
 
-## Limpeza Dos Dados
+### Seção 3 — EDA (Análise Exploratória)
 
-A limpeza acontece no início do `main.py`.
+**O que faz:** gera automaticamente uma série de gráficos para entender o dataset antes de modelar.
 
-### Conversão Para Numérico
+**Gráficos gerados:**
 
-O código converte todas as colunas numéricas para tipo numérico real, exceto `dataset_origem`:
+| Gráfico | O que mostra |
+|---------|-------------|
+| Histogramas | Distribuição de cada variável numérica |
+| Countplot do target | Quantos pacientes têm e não têm doença |
+| Countplot por origem | Se algum dataset específico tem mais casos positivos |
+| Boxplots | Se cada variável numérica difere entre doentes e saudáveis |
+| Countplots categóricos | Relação entre variáveis binárias e o diagnóstico |
+| Heatmap de correlação | Associações lineares entre todas as variáveis |
+| Top 15 correlações | As variáveis mais associadas ao diagnóstico |
 
-```python
-for col in df.columns:
-    if col != coluna_origem:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-```
+---
 
-Isso evita que números lidos como texto atrapalhem modelos e gráficos.
+### Seção 4 — Definir Features, Cenários e Modelos
 
-### Remoção De Colunas Vazias
-
-Colunas completamente vazias são removidas:
+**O que faz:** prepara as duas versões do dataset e instancia os quatro modelos.
 
 ```python
-colunas_vazias = [col for col in df.columns if df[col].isna().all()]
-df = df.drop(columns=colunas_vazias)
+X             = todas as 53 features
+X_sem_vazamento = X sem as 11 colunas suspeitas (42 features)
+y             = coluna "num" binarizada
 ```
 
-Exemplo observado em execuções:
+**Modelos instanciados:**
 
-```text
-Colunas removidas: ['pncaden', 'restckm']
-```
+**Regressão Logística** — modelo linear. Aprende um peso para cada feature e calcula a probabilidade de doença como combinação linear. É o modelo mais simples e interpretável — serve como referência. Usa `StandardScaler` no pipeline porque precisa que as features estejam na mesma escala para convergir.
 
-### Remoção De Colunas Indesejadas
+**Random Forest** — conjunto de 200 árvores de decisão. Cada árvore é treinada em um subconjunto aleatório dos dados e das features, depois votam por maioria. Captura relações não-lineares e interações entre variáveis.
 
-A lista `colunas_remover` remove identificadores, colunas pouco úteis ou variáveis problemáticas para análise inicial:
+**XGBoost** — boosting de árvores. Constrói árvores sequencialmente: cada nova árvore tenta corrigir os erros das anteriores. Costuma ser o modelo mais competitivo em dados tabulares. Parâmetros usados: `learning_rate=0.05` (aprendizado lento e estável), `max_depth=6` (árvores médias), `subsample=0.8` (amostragem para evitar overfitting).
 
+**TabPFN** — transformer pré-treinado em milhões de datasets sintéticos. Funciona de forma diferente dos outros: em vez de treinar do zero no dataset, ele usa o conjunto de treino como *contexto* para inferir padrões e prever o teste. É mais poderoso em datasets pequenos/médios (< 1000 amostras) sem necessidade de ajuste de hiperparâmetros. **Papel duplo no projeto:** além de classificador, é a fonte dos embeddings.
+
+---
+
+### Seção 5 — Machine Learning: Dois Cenários
+
+**O que faz:** treina os quatro modelos nos dois cenários (completo e sem vazamento) usando validação cruzada estratificada.
+
+**Função `treinar_modelos(...)`:**
+- Recebe o dataset `X_data`, os rótulos `y_data`, os modelos, o fold e uma pasta de saída.
+- Para cada modelo, chama `cross_val_predict` com 5 folds estratificados.
+- "Estratificado" significa que cada fold mantém a proporção original de 0s e 1s — evita que um fold tenha poucos casos positivos por acidente.
+- Coleta F1, Acurácia e ROC-AUC.
+- Salva matriz de confusão e classification report para cada modelo.
+- TabPFN roda com `n_jobs=1` (sem paralelização) por incompatibilidade com joblib no Windows.
+
+**Por que `cross_val_predict` e não `cross_val_score`?**
+`cross_val_score` retorna apenas as métricas. `cross_val_predict` retorna as predições reais de cada amostra, permitindo calcular a matriz de confusão e o classification report completo.
+
+**Função `grafico_comparativo_cenarios(...)`:** gera um gráfico de barras lado a lado mostrando F1, Acc e ROC dos dois cenários para todos os modelos.
+
+---
+
+### Seção 6 — Extrair Embeddings do TabPFN
+
+**O que faz:** usa o TabPFN não como classificador, mas como extrator de representações internas.
+
+**O que é um embedding?**
+Em vez de olhar para as 42 features originais (idade, colesterol, pressão...), o TabPFN representa cada paciente como um vetor de 512 números que capturam padrões internos aprendidos. Esses vetores são os embeddings — uma representação densa e rica do paciente no "olho" do modelo.
+
+**Como funciona:**
 ```python
-colunas_remover = [
-    "id", "ccf", "name", "junk", "lvx1", "lvx2", "lvx3", "lvx4",
-    "cathef", "ekgmo", "ekgday", "ekgyr", "cmo", "cday", "cyr",
-    "restckm", "exerckm", "thalsev", "thalpul", "earlobe", "dummy",
-]
-```
-
-### Separação Entre Numéricas E Categóricas
-
-O código considera categóricas as colunas numéricas com menos de 10 valores únicos:
-
-```python
-colunas_categoricas = [col for col in colunas_numericas if df[col].nunique() < 10]
-```
-
-Depois separa as demais como numéricas contínuas.
-
-### Tratamento De Valores Ausentes
-
-Para colunas numéricas, usa mediana:
-
-```python
-df[colunas_numericas] = df[colunas_numericas].fillna(df[colunas_numericas].median())
-```
-
-Para categóricas, usa moda:
-
-```python
-moda = df[col].mode()
-df[col] = df[col].fillna(moda[0])
-```
-
-Por que isso faz sentido:
-
-- mediana é robusta contra outliers;
-- moda preserva a categoria mais comum.
-
-## Análise Exploratória
-
-O código gera automaticamente gráficos para entender o dataset.
-
-### Histogramas
-
-```python
-df[colunas_numericas].hist(figsize=(18, 14))
-```
-
-Mostram a distribuição das variáveis numéricas.
-
-### Distribuição Do Alvo
-
-```python
-sns.countplot(x="num", data=df)
-```
-
-Mostra quantos pacientes estão em cada classe.
-
-### Doença Por Origem Do Dataset
-
-```python
-sns.countplot(x="dataset_origem", hue="num", data=df)
-```
-
-Ajuda a verificar se alguma base específica tem mais casos positivos ou negativos.
-
-### Boxplots
-
-```python
-sns.boxplot(x="num", y=col, data=df)
-```
-
-Comparam cada variável numérica entre pacientes sem doença e com doença.
-
-### Countplots
-
-```python
-sns.countplot(x=col, hue="num", data=df)
-```
-
-Mostram a relação entre variáveis categóricas e o alvo.
-
-### Correlação
-
-```python
-corr = df_numerico.corr()
-sns.heatmap(corr, cmap="coolwarm", center=0)
-```
-
-Mostra associações lineares entre variáveis numéricas.
-
-### Top Correlações Com O Alvo
-
-```python
-corr_target = corr["num"].sort_values(ascending=False)
-```
-
-Ajuda a identificar variáveis mais associadas ao diagnóstico.
-
-## PDF De Descrição Do Dataset
-
-A função `gerar_pdf_descricao(caminho_saida)` usa `reportlab` para criar um PDF explicando as variáveis.
-
-Ela serve para documentação e apresentação, especialmente porque traduz variáveis técnicas para uma linguagem mais simples.
-
-Exemplo:
-
-```text
-age: idade do paciente
-sex: sexo
-cp: tipo de dor no peito
-chol: colesterol
-thalach: frequência cardíaca máxima
-num: diagnóstico final
-```
-
-## Modelos Testados
-
-O projeto compara quatro modelos:
-
-```text
-Regressão Logística
-Random Forest
-XGBoost
-TabPFN
-```
-
-Todos são avaliados com a mesma estratégia de validação cruzada.
-
-## Validação Cruzada
-
-O código usa:
-
-```python
-StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-```
-
-Por que usar `StratifiedKFold`:
-
-- divide o dataset em 5 partes;
-- preserva a proporção entre classes 0 e 1;
-- reduz o risco de avaliar o modelo em uma divisão enviesada.
-
-A predição é feita por:
-
-```python
-cross_val_predict(modelo, X, y, cv=skf, n_jobs=1)
-```
-
-Importante: `n_jobs=1` é usado para evitar problemas do TabPFN com paralelismo no Windows.
-
-## Métrica Principal
-
-A métrica principal é o F1-score:
-
-```python
-f1 = f1_score(y, y_pred)
-```
-
-O F1-score combina precisão e recall:
-
-```text
-precision = entre os previstos como doentes, quantos realmente eram doentes
-recall = entre os doentes reais, quantos o modelo encontrou
-F1 = equilíbrio entre precision e recall
-```
-
-Essa métrica é útil porque em problemas médicos não basta olhar só acurácia.
-
-## Como Cada Modelo Funciona
-
-### Regressão Logística
-
-Modelo linear e interpretável. Aprende pesos para as variáveis e estima a probabilidade de doença.
-
-Ideia simplificada:
-
-```text
-risco = peso_1*idade + peso_2*colesterol + peso_3*dor + ...
-```
-
-Vantagens:
-
-- simples;
-- rápida;
-- interpretável;
-- bom baseline.
-
-Limitações:
-
-- captura mal relações não lineares;
-- pode perder interações complexas entre variáveis.
-
-No código, ela é usada com `StandardScaler`:
-
-```python
-make_pipeline(
-    StandardScaler(),
-    LogisticRegression(max_iter=5000, random_state=42),
-)
-```
-
-A normalização evita problemas de convergência.
-
-### Random Forest
-
-Conjunto de várias árvores de decisão. Cada árvore vota em uma classe.
-
-Ideia simplificada:
-
-```text
-árvore 1 vota: doença
-árvore 2 vota: sem doença
-árvore 3 vota: doença
-resultado final: maioria vence
-```
-
-Vantagens:
-
-- robusta;
-- boa para dados tabulares;
-- captura relações não lineares;
-- permite estimar importância das variáveis.
-
-Limitações:
-
-- menos interpretável que regressão logística;
-- pode ser superada por métodos de boosting.
-
-### XGBoost
-
-Modelo baseado em boosting de árvores. Ele constrói árvores sequencialmente, e cada nova árvore tenta corrigir os erros das anteriores.
-
-Ideia simplificada:
-
-```text
-primeira árvore aprende padrão geral
-segunda árvore corrige erros da primeira
-terceira árvore corrige erros restantes
-```
-
-Vantagens:
-
-- muito forte em dados tabulares;
-- captura interações complexas;
-- costuma ter alto desempenho.
-
-Limitações:
-
-- mais sensível a hiperparâmetros;
-- menos interpretável sem técnicas extras como SHAP.
-
-### TabPFN
-
-Modelo moderno pré-treinado para tarefas tabulares. Diferente dos outros, ele não aprende tudo do zero em cada dataset; ele já foi pré-treinado em muitas tarefas sintéticas e usa esse conhecimento para inferir padrões.
-
-Ideia simplificada:
-
-```text
-Dado este conjunto de treino, qual função provavelmente gerou estes rótulos?
-```
-
-Vantagens:
-
-- bom para datasets pequenos e médios;
-- exige pouco ajuste manual;
-- pode superar modelos tradicionais.
-
-Limitações:
-
-- menos interpretável;
-- mais pesado;
-- depende de pesos/licença;
-- pode ser mais difícil extrair explicações diretas.
-
-## Resultados Do Cenário Atual
-
-Em uma rodada com o dataset completo, os resultados observados foram aproximadamente:
-
-```text
-Logistic Regression: 0.9908
-Random Forest:       0.9809
-XGBoost:             0.9929
-TabPFN:              0.9980
-```
-
-Interpretação:
-
-- TabPFN teve o maior F1-score;
-- XGBoost ficou muito próximo;
-- Regressão Logística também foi muito bem;
-- todos os modelos tiveram desempenho alto.
-
-Isso sugere que o dataset completo tem variáveis muito preditivas. Também pode indicar possível vazamento de informação por variáveis muito próximas do diagnóstico.
-
-## Possível Vazamento De Informação
-
-Algumas colunas parecem estar ligadas a exames diagnósticos avançados, como artérias afetadas e função ventricular:
-
-```text
-lmt, ladprox, laddist, diag, cxmain, ramus,
-om1, om2, rcaprox, rcadist, lvf
-```
-
-Essas colunas podem estar muito próximas do diagnóstico final.
-
-Por isso, uma etapa futura importante é comparar dois cenários:
-
-```text
-Cenário 1: dataset completo
-Cenário 2: dataset sem colunas suspeitas de vazamento
-```
-
-Isso permite discutir se o modelo realmente aprendeu padrões clínicos gerais ou se usou variáveis que entregam a resposta.
-
-## Embeddings Do TabPFN
-
-Depois de comparar os modelos, o projeto usa o TabPFN como extrator de embeddings.
-
-Embedding é uma representação vetorial aprendida pelo modelo. Em vez de trabalhar diretamente com variáveis originais, o modelo transforma cada paciente em um vetor numérico que representa padrões internos.
-
-Fluxo:
-
-```text
-dados originais -> TabPFN -> embeddings
-```
-
-No código atual, a extração usa:
-
-```python
-from tabpfn_extensions.embedding import TabPFNEmbedding
-```
-
-O processo é:
-
-```python
-X_train, X_test, y_train, y_test = train_test_split(...)
+X_train, X_test = train_test_split(X_sem_vazamento, test_size=0.2)
 clf_emb = TabPFNClassifier()
 clf_emb.fit(X_train, y_train)
+
 extrator = TabPFNEmbedding(tabpfn_clf=clf_emb, n_fold=5)
-embeddings_np = extrator.get_embeddings(X_train, y_train, X_test, data_source="test")
+embeddings = extrator.get_embeddings(X_train, y_train, X_test, data_source="test")
 ```
 
-O retorno pode vir em 3 dimensões, por exemplo:
+O `n_fold=5` aplica leave-one-fold-out no treino: divide o treino em 5 partes, gera embeddings com cada parte deixada de fora, e retorna os 5 conjuntos. O retorno vem com shape `(8, 180, 512)` — 8 variações dos folds, 180 pacientes de teste, 512 dimensões. Tiramos a média dos folds: `embeddings.mean(axis=0)` → `(180, 512)`.
 
-```text
-(8, 180, 512)
+**Por que usar o cenário sem vazamento?**
+Os embeddings precisam refletir padrões clínicos reais. Se usarmos o cenário completo, o TabPFN aprende a partir das colunas de cateterismo e os embeddings carregam esse vazamento — tornando a análise de interpretabilidade inútil.
+
+---
+
+### Seção 7 — Sparse Autoencoder (SAE)
+
+**O que faz:** comprime os embeddings de 512 dimensões para 16 códigos esparsos.
+
+**Por que comprimir?**
+512 dimensões são impossíveis de interpretar. O objetivo é criar uma representação menor onde cada um dos 16 neurônios possa corresponder a um "conceito" — um padrão latente recorrente nos dados que idealmente tem significado clínico.
+
+**Arquitetura:**
+```
+Encoder: 512 → 64 → 16 (com ReLU)
+Decoder: 16  → 64 → 512
 ```
 
-Nesse caso, o código tira a média da primeira dimensão:
+O encoder comprime; o decoder tenta reconstruir o original. O modelo é forçado a aprender a essência dos dados em 16 números.
+
+**Função de perda:**
+```
+loss = MSE(reconstrução, original) + λ × mean(|z|)
+```
+
+O primeiro termo (MSE) força o SAE a reconstruir bem os embeddings. O segundo termo (L1) penaliza ativações não-zero — quanto maior o `λ`, mais neurônios são forçados a zero. Isso cria a **esparsidade**: poucos neurônios ativados para cada amostra, como se cada paciente fosse descrito por poucos conceitos dominantes.
+
+**Parâmetros usados:**
+- `latent_dim = 16` — 16 conceitos latentes
+- `epochs = 400` — treinamento longo para convergência com alta penalização
+- `l1_lambda = 5e-2` — penalização alta para forçar esparsidade
+
+**Resultado:** esparsidade de 49.1% — quase metade dos neurônios são zero para cada paciente.
+
+**Função `treinar_sae(...)`:** instancia o modelo, cria DataLoader, treina por N épocas reportando a loss a cada 50, e retorna o modelo treinado, os códigos latentes, as reconstruções e o histórico de loss.
+
+**Classe `SparseAutoencoder`:** define a arquitetura em PyTorch. O método `forward` passa o input pelo encoder (gerando `z`, os códigos), depois pelo decoder (gerando a reconstrução).
+
+---
+
+### Seção 8 — Dictionary Learning
+
+**O que faz:** gera uma representação esparsa alternativa ao SAE, usando um método linear clássico.
+
+**Como funciona:**
+O Dictionary Learning aprende um "dicionário" de D padrões base (átomos). Cada amostra é representada como combinação esparsa desses átomos — poucos átomos com pesos não-zero por amostra.
 
 ```python
-if embeddings_np.ndim == 3:
-    embeddings_np = embeddings_np.mean(axis=0)
+DictionaryLearning(n_components=16, alpha=1.0, fit_algorithm="lars")
 ```
 
-Resultado:
+**Diferença fundamental entre SAE e DL:**
 
-```text
-(180, 512)
+| | SAE | Dictionary Learning |
+|---|---|---|
+| Tipo | Neural (não-linear) | Linear |
+| Esparsidade | Via penalização L1 no treinamento | Via LASSO na transformação |
+| Flexibilidade | Alta — captura relações complexas | Baixa — só combinações lineares |
+| Interpretabilidade | Média | Alta — cada átomo é uma direção clara |
+
+**Por que comparar os dois?**
+Para responder: a não-linearidade do SAE traz vantagem real, ou uma representação linear esparsa é suficiente?
+
+**Resultado:** DL com 47.3% de esparsidade, muito próximo do SAE (49.1%). Isso indica que os dois métodos chegaram a níveis similares de compressão — mas pelos resultados de classificação, a *qualidade* da representação é diferente.
+
+---
+
+### Seção 9 — Re-treinamento nos Embeddings
+
+**O que faz:** treina os modelos clássicos (RL, RF, XGBoost) usando os códigos SAE e DL como features, em vez das features originais.
+
+**Função `avaliar_nos_embeddings(X_emb, y_labels, nome_repr)`:** cria um novo conjunto de modelos (para não interferir nos resultados anteriores), treina com 5-fold estratificado e retorna as métricas.
+
+**Por que isso importa?**
+Se os modelos mantiverem performance razoável nos códigos SAE/DL, isso prova que a representação esparsa preservou informação preditiva suficiente. Se a performance cair muito, a representação perdeu informação crítica.
+
+---
+
+### Seção 10 — TCAV
+
+**O que faz:** mede a influência de conceitos clínicos nas representações internas do modelo.
+
+**O que é TCAV?**
+TCAV (Testing with Concept Activation Vectors) é uma técnica de explicabilidade que responde à pergunta: *"o conceito X foi relevante para a predição do modelo?"*
+
+Em vez de perguntar "qual feature foi mais importante?" (como o SHAP faz), o TCAV pergunta "o conceito 'hipertensão' influenciou a decisão?" — uma pergunta muito mais natural para contexto médico.
+
+**Como funciona passo a passo:**
+
+1. **Definir o conceito:** selecionar pacientes que "têm" o conceito (ex: `htn == 1` para hipertensão) e pacientes que não têm.
+
+2. **Treinar o CAV:** treinar um classificador linear (Regressão Logística) para separar os dois grupos *no espaço de embeddings*. O vetor de pesos aprendido é o **Concept Activation Vector** — a direção no espaço de embeddings que representa aquele conceito.
+
+3. **Calcular o TCAV score:** para pacientes doentes, calcular o produto interno entre o embedding de cada um e o CAV. Se a maioria dos produtos for positiva, o conceito empurra as representações na direção da classe positiva.
+
+4. **Repetir 20 vezes:** com amostras aleatórias balanceadas para estabilizar o score.
+
+**Conceitos definidos:**
+
+| Conceito | Definição |
+|---------|-----------|
+| Hipertensão | `htn == 1` |
+| Colesterol Alto | `chol > mediana` |
+| Angina Típica | `cp == 1` |
+| Diabetes | `dm == 1` |
+| Fumante | `smoke == 1` |
+| Angina por Exercício | `exang == 1` |
+| Histórico Familiar | `famhist == 1` |
+| FC Alta | `thalach > mediana` |
+
+**Como interpretar os resultados:**
+- **TCAV score > 0.5:** o conceito influencia positivamente a predição de doença (presença do conceito → modelo tende a prever doença)
+- **TCAV score < 0.5:** o conceito influencia negativamente (ou ausência está mais ligada à doença)
+- **Acurácia do CAV > 0.6:** o conceito é linearmente separável no espaço de embeddings — o resultado é confiável
+- **Acurácia do CAV ≈ 0.5:** o conceito não tem direção clara no espaço — o TCAV score não é interpretável
+
+---
+
+### Seção 11 — Comparação Final
+
+**O que faz:** consolida todos os resultados em uma tabela e gráfico comparando Sem Vazamento vs SAE vs DL para cada modelo.
+
+---
+
+## Resultados Obtidos
+
+### Cenário Completo vs Sem Vazamento
+
+| Modelo | F1 Completo | F1 Sem Vazamento |
+|--------|-------------|-----------------|
+| Logistic Regression | 0.991 | 0.837 |
+| Random Forest | 0.981 | 0.836 |
+| XGBoost | 0.993 | 0.831 |
+| TabPFN | 0.998 | **0.843** |
+
+**Conclusão:** queda de ~15pp confirma vazamento severo no dataset completo. No cenário limpo, todos os modelos ficam empatados em torno de 0.83, com TabPFN levemente à frente.
+
+---
+
+### Embeddings + SAE + DL
+
+| Modelo | Sem Vazamento | SAE (49%) | DL (47%) |
+|--------|--------------|-----------|---------|
+| Logistic Regression | 0.837 | 0.772 | **0.822** |
+| Random Forest | 0.836 | **0.810** | 0.796 |
+| XGBoost | 0.831 | 0.738 | 0.772 |
+
+**Conclusões:**
+- Comprimir 512 → 16 dimensões custa ~6-7pp de F1 em média — um custo razoável pelo ganho de interpretabilidade.
+- DL supera SAE na Regressão Logística (representação linear favorece modelo linear).
+- SAE supera DL no Random Forest (representação não-linear favorece modelos baseados em árvore).
+- XGBoost perde mais com o SAE — provavelmente por ser sensível a features pouco informativas ativadas pela esparsidade.
+
+---
+
+### TCAV
+
+| Conceito | TabPFN (512d) | SAE (16d) | Interpretação |
+|---------|--------------|-----------|--------------|
+| Angina por Exercício | 0.602 | **0.777** | Conceito mais forte — SAE amplifica |
+| Fumante | 0.538 | **0.695** | SAE concentra esse sinal |
+| Colesterol Alto | 0.489 | **0.670** | Invisível no TabPFN, claro no SAE |
+| Angina Típica | 0.468 | **0.647** | Idem — SAE recupera interpretabilidade |
+| Hipertensão | 0.528 | 0.658 | Presente nos dois |
+| FC Alta | 0.298 | 0.555 | Negativo no TabPFN — FC alta protege? |
+| Histórico Familiar | 0.518 | 0.387 | **SAE perde esse conceito** |
+
+**Conclusões:**
+- O SAE **amplifica** conceitos clínicos relevantes — angina por exercício e fumante ficaram muito mais salientes após a compressão esparsa.
+- Colesterol alto e angina típica eram quase ruído nos embeddings brutos (TCAV ≈ 0.5) e se tornaram informativos no SAE — o SAE *recuperou interpretabilidade* que estava diluída em 512 dimensões.
+- FC alta com TCAV de 0.298 nos embeddings brutos é contraintuitivo (frequência cardíaca máxima *alta* protege contra doença?) — pode indicar que o TabPFN está capturando que pacientes saudáveis têm maior capacidade aeróbica.
+- Histórico familiar (0.387 no SAE) foi o único conceito que o SAE não conseguiu preservar — provável limitação da dimensão latente de 16.
+
+**Sobre a qualidade dos CAVs:**
+- Todos os CAVs do TabPFN têm acurácia > 0.75 — os conceitos são linearmente separáveis nos embeddings brutos. Os resultados são confiáveis.
+- No SAE, Hipertensão ficou com acurácia 0.544 — limítrofe. Esse resultado deve ser interpretado com cautela.
+- Diabetes teve apenas 1 amostra positiva no conjunto de teste — insuficiente para treinar o CAV.
+
+---
+
+## Comparação de Esparsidade SAE vs DL
+
+| | Esparsidade |
+|---|---|
+| SAE (l1_lambda=5e-2) | 49.1% |
+| Dictionary Learning | 47.3% |
+
+Valores similares indicam que os dois métodos chegaram ao mesmo nível de compressão, mas por caminhos diferentes (neural não-linear vs linear).
+
+---
+
+## Arquivos Gerados por Execução
+
+Cada execução cria uma pasta `resultados_YYYY-MM-DD_HH-MM-SS/`:
+
+```
+resultados_*/
+├── histogramas/
+│   └── histogramas.png
+├── categoricos/
+│   ├── target.png
+│   ├── doenca_por_origem.png
+│   └── {feature}_count.png
+├── comparacoes/
+│   └── {feature}_boxplot.png
+├── correlacao/
+│   ├── correlacao_completa.png
+│   └── top_correlacoes.png
+├── descricao/
+│   └── descricao_dataset.pdf
+├── machine_learning/
+│   ├── cm_Completo_{Modelo}.png
+│   ├── cm_Sem_Vazamento_{Modelo}.png
+│   ├── report_Completo_{Modelo}.txt
+│   ├── report_Sem_Vazamento_{Modelo}.txt
+│   ├── comparacao_cenarios.png
+│   ├── comparacao_cenarios.csv
+│   ├── comparacao_final.png
+│   └── comparacao_final.csv
+├── embeddings/
+│   ├── tabpfn_embeddings.csv
+│   └── tabpfn_embeddings_pca2d.png
+├── sae/
+│   ├── sae_codes.csv
+│   ├── sae_loss.png
+│   ├── sae_pca2d.png
+│   ├── sae_ativacao_media.png
+│   ├── dl_codes.csv
+│   ├── dl_pca2d.png
+│   └── comparacao_esparsidade.txt
+└── tcav/
+    ├── tcav_scores.png
+    ├── tcav_qualidade_cav.png
+    └── tcav_resultados.csv
 ```
 
-Ou seja:
+---
 
-```text
-180 pacientes de teste
-512 dimensões de embedding
+## O que Ainda Falta
+
+### 1. Rede Neural Alternativa (MLP)
+
+Treinar um MLP simples em PyTorch, extrair embeddings da penúltima camada e comparar com os embeddings do TabPFN no mesmo pipeline (SAE + TCAV). Isso responde: os embeddings do TabPFN são melhores que os de uma rede neural treinada diretamente no dataset?
+
+### 2. Verificação Visual dos Gráficos
+
+Abrir a pasta de resultados e confirmar que todos os PNGs estão corretos, legíveis e com títulos adequados. Alguns gráficos podem ter sobreposição de texto ou escala inadequada.
+
+### 3. SHAP nos Modelos Re-treinados
+
+Aplicar SHAP nos modelos treinados sobre os códigos SAE para identificar quais dos 16 conceitos latentes mais influenciam o diagnóstico — complementando a análise TCAV com uma perspectiva de importância de features.
+
+### 4. Atualização do README com Resultados da Rede Neural
+
+Após implementar o MLP, atualizar este documento com a comparação entre TabPFN e MLP como fontes de embeddings.
+
+---
+
+## Instalação
+
+```bash
+pip install pandas numpy matplotlib seaborn scikit-learn xgboost torch reportlab
+pip install tabpfn
+pip install "tabpfn-extensions[all] @ git+https://github.com/PriorLabs/tabpfn-extensions.git"
 ```
 
-## PCA Nos Embeddings
+> GPU é opcional mas acelera o SAE. O TabPFN exibe aviso para datasets > 200 amostras em CPU — é apenas um aviso de performance, não um erro.
 
-Como 512 dimensões não são visualizáveis diretamente, o código aplica PCA para reduzir para 2 dimensões:
+---
 
-```python
-pca_emb = PCA(n_components=2)
-embeddings_pca = pca_emb.fit_transform(embeddings_scaled)
-```
+## Bibliotecas Utilizadas
 
-Isso gera:
+| Biblioteca | Uso no projeto |
+|-----------|----------------|
+| `pandas` | Carregamento, limpeza e manipulação do dataset |
+| `numpy` | Operações numéricas sobre arrays |
+| `matplotlib` / `seaborn` | Todos os gráficos |
+| `scikit-learn` | Modelos, métricas, validação cruzada, PCA, DictionaryLearning, StandardScaler |
+| `xgboost` | XGBClassifier |
+| `torch` | Sparse Autoencoder (SAE) |
+| `tabpfn` | TabPFNClassifier |
+| `tabpfn_extensions` | TabPFNEmbedding — extração de embeddings |
+| `reportlab` | Geração do PDF de descrição das variáveis |
 
-```text
-tabpfn_embeddings_pca.csv
-tabpfn_embeddings_pca.png
-```
+---
 
-Objetivo:
+## Perguntas Prováveis na Apresentação
 
-- visualizar se os embeddings separam pacientes com e sem doença;
-- entender se a representação interna do TabPFN organiza as classes.
+**Por que F1 e não acurácia?**
+O dataset é levemente desbalanceado (55% positivos). Em diagnóstico médico, é mais grave errar um doente (falso negativo) do que errar um saudável. F1 equilibra precisão e recall, capturando esse trade-off melhor que a acurácia.
 
-## Sparse Autoencoder (SAE)
+**Por que todos os modelos foram tão bem no dataset completo?**
+Vazamento de informação. As colunas de cateterismo descrevem diretamente o estado das artérias coronárias — que é o que `num` mede. O modelo não aprende nada; ele consulta a resposta.
 
-O SAE é aplicado nos embeddings do TabPFN.
+**O TabPFN é realmente melhor?**
+No cenário sem vazamento, marginalmente (0.843 vs 0.831–0.837). A diferença não é expressiva para os dados disponíveis. O valor do TabPFN no projeto está mais nos embeddings que ele gera do que na performance de classificação.
 
-Fluxo:
+**Os embeddings melhoram ou pioram a predição?**
+Pioram levemente (~6-7pp de F1). Mas o objetivo não é melhorar — é investigar se a representação interna preserva informação preditiva suficiente enquanto ganha interpretabilidade.
 
-```text
-embeddings TabPFN -> SAE -> códigos esparsos
-```
+**O SAE é melhor que o Dictionary Learning?**
+Depende do modelo: SAE é melhor para Random Forest, DL é melhor para Regressão Logística. Teoricamente coerente: representação não-linear favorece modelos não-lineares; representação linear favorece modelos lineares.
 
-O SAE tenta reconstruir os embeddings originais, mas passando por uma camada latente menor e esparsa.
+**O que o TCAV prova?**
+Que o SAE amplificou conceitos clínicos relevantes que estavam diluídos nos 512 embeddings brutos. Colesterol alto e angina típica tinham TCAV ≈ 0.5 no espaço original (ruído) e subiram para 0.65-0.67 no SAE. O SAE recuperou interpretabilidade.
 
-Arquitetura:
-
-```python
-encoder: input_dim -> 32 -> latent_dim
-decoder: latent_dim -> 32 -> input_dim
-```
-
-No projeto:
-
-```text
-input_dim = número de dimensões do embedding
-latent_dim = 16
-```
-
-Isso significa que o SAE transforma cada embedding em 16 valores chamados:
-
-```text
-sae_concept_0 até sae_concept_15
-```
-
-Esses valores podem ser interpretados como conceitos latentes ou fatores internos aprendidos.
-
-## Função `treinar_sae`
-
-A função:
-
-```python
-treinar_sae(embeddings, latent_dim=16, epochs=200, batch_size=32, l1_lambda=1e-3)
-```
-
-faz:
-
-- cria tensores PyTorch;
-- monta um `DataLoader`;
-- instancia o `SparseAutoencoder`;
-- treina por 200 épocas;
-- calcula erro de reconstrução;
-- adiciona penalização L1 para esparsidade;
-- retorna o modelo SAE, os códigos latentes, reconstruções e perdas.
-
-A função de perda é:
-
-```text
-loss = erro_de_reconstrução + lambda * penalização_de_esparsidade
-```
-
-Em código:
-
-```python
-perda = perda_reconstrucao + l1_lambda * perda_esparsidade
-```
-
-## Por Que Usar SAE?
-
-O TabPFN é poderoso, mas difícil de interpretar. O SAE tenta criar uma camada intermediária mais simples:
-
-```text
-embedding complexo de 512 dimensões -> 16 códigos esparsos
-```
-
-Isso ajuda a investigar se há conceitos latentes que explicam a decisão do modelo.
-
-Possíveis usos dos códigos SAE:
-
-- treinar modelos simples em cima deles;
-- comparar desempenho com embeddings originais;
-- aplicar TCAV;
-- investigar quais códigos se ativam mais para pacientes com doença.
-
-## Arquivos Gerados
-
-Cada execução cria uma pasta:
-
-```text
-resultados_YYYY-MM-DD_HH-MM-SS/
-```
-
-Dentro dela:
-
-```text
-histogramas/
-categoricos/
-comparacoes/
-correlacao/
-descricao/
-machine_learning/
-```
-
-### Pasta `machine_learning`
-
-Arquivos principais:
-
-```text
-classification_report_Logistic_Regression.txt
-classification_report_Random_Forest.txt
-classification_report_XGBoost.txt
-classification_report_TabPFN.txt
-matriz_confusao_Logistic_Regression.png
-matriz_confusao_Random_Forest.png
-matriz_confusao_XGBoost.png
-matriz_confusao_TabPFN.png
-comparacao_f1_modelos.png
-tabpfn_embeddings.csv
-tabpfn_embeddings_pca.csv
-tabpfn_embeddings_pca.png
-tabpfn_sae_codes.csv
-sae_loss.png
-tabpfn_sae_pca.png
-```
-
-## Bibliotecas Usadas
-
-### `pandas`
-
-Usada para:
-
-- carregar CSV;
-- manipular tabelas;
-- tratar colunas;
-- salvar resultados.
-
-### `numpy`
-
-Usada para operações numéricas e tratamento de arrays.
-
-### `matplotlib`
-
-Usada para criar e salvar gráficos.
-
-### `seaborn`
-
-Usada para gráficos estatísticos mais claros, como countplots, boxplots e heatmaps.
-
-### `scikit-learn`
-
-Usada para:
-
-- `StandardScaler`;
-- `PCA`;
-- `StratifiedKFold`;
-- `cross_val_predict`;
-- `train_test_split`;
-- `LogisticRegression`;
-- `RandomForestClassifier`;
-- métricas como `f1_score`, `confusion_matrix` e `classification_report`.
-
-### `xgboost`
-
-Usada para o modelo `XGBClassifier`.
-
-### `torch`
-
-Usada para implementar e treinar o Sparse Autoencoder.
-
-### `tabpfn`
-
-Usada para o `TabPFNClassifier`.
-
-### `tabpfn_extensions`
-
-Usada para extrair embeddings com `TabPFNEmbedding`.
-
-### `reportlab`
-
-Usada para gerar o PDF de descrição das variáveis.
-
-## O Que Já Está Feito
-
-- Conversão e unificação dos dados.
-- Limpeza do dataset.
-- Análise exploratória automática.
-- PDF explicativo das variáveis.
-- Comparação entre modelos.
-- Extração de embeddings do TabPFN.
-- PCA dos embeddings.
-- Treinamento de SAE nos embeddings.
-- Salvamento dos códigos SAE.
-- Visualização PCA dos códigos SAE.
-
-## O Que Ainda Falta
-
-### 1. Avaliar Os Códigos SAE
-
-Próximo passo técnico:
-
-```text
-treinar modelos usando tabpfn_sae_codes.csv como entrada
-```
-
-Isso responde:
-
-> Os códigos SAE preservam informação suficiente para prever doença?
-
-### 2. Aplicar Dictionary Learning
-
-Dictionary Learning pode ser usado como comparação ao SAE.
-
-Diferença:
-
-```text
-Dictionary Learning = representação esparsa linear
-SAE = representação esparsa neural/não linear
-```
-
-### 3. Aplicar TCAV
-
-TCAV pode ser aplicado depois que houver conceitos definidos ou extraídos.
-
-Possível caminho:
-
-```text
-embeddings -> SAE -> conceitos -> TCAV
-```
-
-### 4. Rodar Cenário Sem Vazamento
-
-Remover colunas suspeitas e comparar de novo:
-
-```text
-com colunas suspeitas vs sem colunas suspeitas
-```
-
-### 5. Melhorar Documentação E Encoding
-
-O código ainda tem textos com problema de encoding em algumas versões, como:
-
-```text
-DescriÃ§Ã£o
-DoenÃ§a
-Ã‰poca
-```
-
-O ideal é salvar o arquivo em UTF-8 e corrigir os textos para português normal.
-
-## Perguntas Prováveis Na Apresentação
-
-### Por que usar vários modelos?
-
-Para comparar o TabPFN com baselines tradicionais. Sem comparação, não sabemos se o TabPFN é realmente melhor.
-
-### Por que Regressão Logística?
-
-Porque é simples, interpretável e serve como baseline linear.
-
-### Por que Random Forest?
-
-Porque é um modelo clássico forte para dados tabulares e captura relações não lineares.
-
-### Por que XGBoost?
-
-Porque é um dos modelos tradicionais mais competitivos em dados tabulares.
-
-### Por que TabPFN?
-
-Porque é um modelo moderno pré-treinado para dados tabulares e pode ter alto desempenho com poucos dados.
-
-### Por que todos os modelos foram tão bem?
-
-Provavelmente porque o dataset completo possui variáveis muito preditivas. Também pode haver variáveis próximas do diagnóstico final, causando possível vazamento de informação.
-
-### O que são embeddings?
-
-São representações vetoriais internas aprendidas pelo modelo. Em vez de olhar para as variáveis originais, analisamos como o TabPFN representa cada paciente internamente.
-
-### Os embeddings foram usados para calcular o F1 do TabPFN?
-
-Não. O F1 do TabPFN foi calculado usando os dados originais limpos. Os embeddings foram extraídos depois, para análise de representação.
-
-### Por que aplicar PCA?
-
-Para reduzir embeddings de alta dimensão para 2 dimensões e permitir visualização gráfica.
-
-### Por que aplicar SAE?
-
-Para comprimir embeddings complexos em poucos códigos esparsos, tentando criar conceitos mais interpretáveis.
-
-### O SAE melhora a predição?
-
-Ainda precisa ser avaliado. O próximo passo é treinar modelos usando `tabpfn_sae_codes.csv`.
-
-### O que é vazamento de informação?
-
-É quando o modelo recebe variáveis que carregam direta ou indiretamente a resposta final. Isso pode gerar desempenho artificialmente alto.
-
-### O que fazer se perguntarem se o F1 alto é confiável?
-
-Responder que o resultado é válido para o cenário com dataset completo, mas que será comparado com um segundo cenário sem variáveis suspeitas para avaliar possível vazamento.
-
-## Resumo Do Pipeline
-
-```text
-1. Converter dados brutos para CSV
-2. Unificar datasets
-3. Carregar dataset_unificado.csv
-4. Limpar dados
-5. Tratar valores ausentes
-6. Transformar target em binário
-7. Gerar análise exploratória
-8. Treinar modelos tradicionais e TabPFN
-9. Comparar F1-score e matrizes de confusão
-10. Extrair embeddings do TabPFN
-11. Normalizar embeddings
-12. Visualizar embeddings com PCA
-13. Treinar SAE nos embeddings
-14. Salvar códigos SAE
-15. Visualizar códigos SAE com PCA
-16. Próximo passo: avaliar códigos SAE e aplicar Dictionary Learning/TCAV
-```
-
-## Conclusão Parcial
-
-Até o momento, o TabPFN apresentou o melhor desempenho no dataset completo, seguido de perto pelo XGBoost e pela Regressão Logística. A extração de embeddings e o SAE permitem avançar para uma análise mais profunda das representações internas do modelo.
-
-O projeto ainda precisa validar se os códigos SAE preservam desempenho preditivo e se podem ser usados como base para explicabilidade, especialmente em técnicas como TCAV. Também é recomendável comparar os resultados com e sem variáveis suspeitas de vazamento de informação.
+**Por que histórico familiar desapareceu no SAE?**
+Possivelmente porque o sinal desse conceito está distribuído por muitas dimensões nos embeddings brutos e o SAE de 16 neurônios não conseguiu concentrá-lo. Uma solução seria aumentar `latent_dim` para 32 ou 64.
