@@ -48,6 +48,7 @@ from tabpfn import TabPFNClassifier
 from xgboost import XGBClassifier
 
 warnings.filterwarnings("ignore")
+print("TESTE")
 
 # ==============================
 # CONFIGURAÇÃO
@@ -702,22 +703,40 @@ def treinar_cav(pos_emb: np.ndarray, neg_emb: np.ndarray) -> np.ndarray:
     return v / (np.linalg.norm(v) + 1e-9)
 
 
-def calcular_scores_tcav(cavs: list, emb_eval: np.ndarray) -> list:
-    """Sensibilidade direcional: fração de amostras com produto interno > 0."""
-    z_c = emb_eval - emb_eval.mean(axis=0)
-    return [float((z_c @ cav > 0).mean()) for cav in cavs]
+def alinhamentos_tcav(cavs: list, w_disease: np.ndarray) -> np.ndarray:
+    """
+    TCAV adaptado e REFERENCIADO À DOENÇA.
+    Para um probe linear de doença (pesos w_disease), a derivada direcional
+    do logit de doença ao longo de um CAV é o escalar (w_disease · cav).
+    Como ambos são unit-norm, isso é o cosseno entre as direções:
+        > 0  → o conceito empurra a predição para DOENTE
+        < 0  → empurra para SAUDÁVEL
+    Retorna o vetor de alinhamentos (um por CAV do ensemble do conceito).
+    """
+    return np.array([float(np.dot(cav, w_disease)) for cav in cavs])
 
 
-# Distribuição nula: CAV random vs random
+# Direção de doença no espaço de embeddings — probe linear fitado no TREINO
+# (629 amostras → bem-powered; o eval tem só ~45 e overfitaria em 512d).
+probe_disease = LogisticRegression(max_iter=2000, C=1.0, random_state=RANDOM_STATE)
+probe_disease.fit(train_emb, y_train)
+w_disease = probe_disease.coef_[0]
+w_disease = w_disease / (np.linalg.norm(w_disease) + 1e-9)
+
+# Distribuição nula: 200 CAVs aleatórios (random vs random) no split cav_train
+# Mais CAVs → melhor resolução de p-valor empírico
+N_NULL = 200
 rng = np.random.default_rng(RANDOM_STATE)
 null_dist = []
-n_eval = len(emb_tcav_eval)
-for _ in range(N_TCAV_RUNS):
-    idx_a = rng.choice(n_eval, size=min(20, n_eval // 2), replace=False)
-    idx_b = np.setdiff1d(np.arange(n_eval), idx_a)[:20]
-    cav_null = treinar_cav(emb_tcav_eval[idx_a], emb_tcav_eval[idx_b])
-    z_c = emb_tcav_eval - emb_tcav_eval.mean(axis=0)
-    null_dist.append(float((z_c @ cav_null > 0).mean()))
+n_cav = len(emb_cav_train)
+for _ in range(N_NULL):
+    size_a = min(20, n_cav // 2)
+    idx_a = rng.choice(n_cav, size=size_a, replace=False)
+    remaining = np.setdiff1d(np.arange(n_cav), idx_a)
+    idx_b = rng.choice(remaining, size=min(size_a, len(remaining)), replace=False)
+    cav_null = treinar_cav(emb_cav_train[idx_a], emb_cav_train[idx_b])
+    null_dist.append(float(np.dot(cav_null, w_disease)))
+null_dist = np.array(null_dist)
 
 resultados_tcav = []
 
@@ -733,18 +752,28 @@ for conceito in conceitos_candidatos:
     pos_emb_cav = emb_cav_train[pos_mask_cav]
     neg_pool = np.where(~pos_mask_cav)[0]
 
-    # N=15 CAVs com datasets negativos diferentes
+    # N=15 CAVs com bootstrap real: positivos COM reposição + negativos SEM reposição
     cavs_k = []
+    n_pos = len(pos_emb_cav)
     for _ in range(N_TCAV_RUNS):
-        n_neg = min(len(pos_emb_cav), len(neg_pool))
+        # Bootstrap dos positivos (com reposição) → variância real entre CAVs
+        pos_boot_idx = rng.choice(n_pos, size=n_pos, replace=True)
+        pos_boot = pos_emb_cav[pos_boot_idx]
+        # Subconjunto aleatório dos negativos (sem reposição)
+        n_neg = min(n_pos, len(neg_pool))
         neg_idx = rng.choice(neg_pool, size=n_neg, replace=False)
-        cavs_k.append(treinar_cav(pos_emb_cav, emb_cav_train[neg_idx]))
+        cavs_k.append(treinar_cav(pos_boot, emb_cav_train[neg_idx]))
 
-    scores_k = calcular_scores_tcav(cavs_k, emb_tcav_eval)
-    tcav_mean = np.mean(scores_k)
-    tcav_std = np.std(scores_k)
+    align_k = alinhamentos_tcav(cavs_k, w_disease)
+    tcav_mean = float((align_k > 0).mean())   # fração de CAVs pró-doença ∈ [0,1]
+    tcav_std = float(align_k.std())
 
-    t_stat, p_val = stats.ttest_ind(scores_k, null_dist)
+    # Teste empírico/permutacional: p = P(|null| >= |observado|)
+    # Usa a distribuição nula de 200 CAVs aleatórios para avaliar significância.
+    obs_abs = float(np.abs(np.mean(align_k)))
+    p_val = float(np.mean(np.abs(null_dist) >= obs_abs))
+    # Floor de 1/N_NULL para evitar p=0 exato que distorce FDR
+    p_val = max(p_val, 1.0 / N_NULL)
 
     resultados_tcav.append(
         {
@@ -777,9 +806,35 @@ if resultados_tcav:
         if r["p_adj"] < FDR_ALPHA and r["desvio_chance"] >= TCAV_EFFECT_MIN
     ]
 
+n_aprovados = len(conceitos_finais)
 print(
-    f"  Aprovados (p_adj<{FDR_ALPHA}, |TCAV-0.5|≥{TCAV_EFFECT_MIN}): {len(conceitos_finais)}"
+    f"  Aprovados (p_adj<{FDR_ALPHA}, |TCAV-0.5|≥{TCAV_EFFECT_MIN}): {n_aprovados}"
 )
+
+# ── VERIFICAÇÃO DO BLOCO TCAV ────────────────────────────────────────────────
+print("\n  === VERIFICAÇÃO TCAV ===")
+print(f"  [1] Conceitos aprovados após FDR: {n_aprovados}", end="")
+if n_aprovados > 150:
+    print("  ⚠ ATENÇÃO: >150 aprovados — teste ainda está frouxo!")
+elif n_aprovados == 0:
+    print("  (nenhum — resultado legítimo se dados são poucos/ruidosos)")
+else:
+    print(f"  ({'OK — na faixa esperada de ~20-60' if n_aprovados <= 60 else 'acima de 60, mas abaixo de 150 — aceitável'})")
+
+if resultados_tcav:
+    all_tcav = np.array([r["tcav_mean"] for r in resultados_tcav])
+    print(f"  [2] Distribuição de tcav_mean (todos os candidatos, N={len(all_tcav)}):")
+    print(f"      min={all_tcav.min():.4f}  max={all_tcav.max():.4f}  "
+          f"média={all_tcav.mean():.4f}  valores únicos={len(np.unique(all_tcav))}")
+    # Checar quantização residual em múltiplos de 1/15
+    quantizados = np.sum(np.abs((all_tcav * N_TCAV_RUNS) - np.round(all_tcav * N_TCAV_RUNS)) < 1e-9)
+    print(f"      Valores exatamente em múltiplos de 1/{N_TCAV_RUNS}: {quantizados}/{len(all_tcav)}")
+
+if conceitos_finais:
+    n_risco = sum(1 for c in conceitos_finais if c["tcav_mean"] > 0.5)
+    n_prot = len(conceitos_finais) - n_risco
+    print(f"  [3] RISCO: {n_risco}  |  PROTETOR: {n_prot}  (entre os aprovados)")
+print("  === FIM VERIFICAÇÃO ===\n")
 
 if not conceitos_finais:
     print("\n  ⚠ Nenhum conceito passou o filtro TCAV.")
